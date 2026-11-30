@@ -14,6 +14,10 @@ Config: `chaos.toml` in the user's project root. Template: `${CLAUDE_PLUGIN_ROOT
 
 ## Steps
 
+Run one simple command per call — no `for`/`while` loops and no `;`/`&&` chains. Users
+typically allow-list read-only commands like `kubectl get:*`, and compound commands fall
+outside those rules and get denied.
+
 1. **Target.** Use the namespace from `$ARGUMENTS` or ask. Confirm the kubectl context
    (`kubectl config current-context`). If the namespace looks like production (prod, production,
    live, or the user says so), stop and suggest a staging/dev namespace instead.

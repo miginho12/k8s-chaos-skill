@@ -15,6 +15,8 @@ it to the user instead.
 
 ## Steps
 
+Run one simple command per call (no loops or `;`/`&&` chains) so the user's allow-list rules apply.
+
 1. `chaos.py check` — stop on any error.
 2. `chaos.py status` — if a run is still `injected`, ask whether to roll it back
    (`chaos.py rollback <run-id>`) before anything else.
