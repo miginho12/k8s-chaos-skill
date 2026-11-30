@@ -1,0 +1,12 @@
+{
+  "name": "k8s-chaos",
+  "description": "Safe, read-only-by-default chaos engineering for Kubernetes: plan experiments, inject faults with automatic rollback, observe steady state, and let a read-only agent diagnose what broke.",
+  "version": "0.1.0",
+  "author": {
+    "name": "miginho12"
+  },
+  "homepage": "https://github.com/miginho12/k8s-chaos-skill",
+  "repository": "https://github.com/miginho12/k8s-chaos-skill",
+  "license": "MIT",
+  "keywords": ["kubernetes", "chaos-engineering", "sre", "incident-response", "resilience"]
+}

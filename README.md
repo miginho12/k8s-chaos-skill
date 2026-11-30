@@ -1,0 +1,101 @@
+# k8s-chaos — chaos engineering skills for Claude Code
+
+Run a small, **safe** chaos engineering loop on your own Kubernetes namespace from Claude Code:
+
+```
+/k8s-chaos:chaos-plan      map dependencies, write hypotheses into chaos.toml   (read-only)
+/k8s-chaos:chaos-run       blast radius → your approval → inject → observe → auto-rollback
+/k8s-chaos:chaos-diagnose  a separate read-only agent explains what broke and why
+/k8s-chaos:chaos-report    hypothesis vs. result, timeline, before/after comparison
+```
+
+[한국어 README](README.ko.md)
+
+## Why
+
+Most resilience bugs hide in *how the app reacts* to a dependency failing: a health check that
+touches the cache, a startup that requires the queue, a metrics endpoint behind a rate limiter.
+They only show up when the dependency actually fails. This plugin makes that cheap to try and
+safe to repeat — and gives you an investigator that reads the evidence for you.
+
+It was extracted from a real loop on a homelab k3s cluster: cutting Redis off crash-looped the
+whole API (liveness went through a Redis-backed rate limiter; startup required the job queue).
+After the fix, the same experiment showed 0 restarts and reads kept working.
+See [the case study](examples/case-study-redis-partition.md).
+
+## Install
+
+```text
+/plugin marketplace add miginho12/k8s-chaos-skill
+/plugin install k8s-chaos@k8s-chaos-skill
+```
+
+Requirements: `kubectl` with access to a **non-production** namespace, Python 3.11+,
+the `claude` CLI (for diagnosis). No other dependencies.
+
+## Quick start
+
+1. In your project, ask Claude: `/k8s-chaos:chaos-plan dev` — it inspects the namespace
+   (read-only) and writes `chaos.toml` (template: [examples/chaos.toml](examples/chaos.toml)).
+2. `/k8s-chaos:chaos-run <experiment-id>` — you see exactly which pods are affected and approve.
+3. `/k8s-chaos:chaos-diagnose <run-id>` — optional; needs the read-only ServiceAccount
+   (`chaos.py rbac` prints it, you apply it).
+4. `/k8s-chaos:chaos-report <run-id>`.
+
+The engine also works without Claude: `python3 scripts/chaos.py --help`.
+
+## Safety model
+
+Safety is enforced by code and RBAC — not by asking the model nicely.
+
+| Risk | Guard |
+|---|---|
+| Wrong namespace | `chaos.py` reads `chaos.toml` itself; `forbidden_namespaces` + an always-on floor (`kube-system`, …) are refused whatever the prompt says |
+| Fault left behind | Every injection records its undo *before* changing the cluster and arms a **detached rollback timer** — verified to roll back after the observer was `kill -9`ed |
+| Blast radius creep | `abort_on_other_namespaces`: if pods there become NotReady during a run, it rolls back immediately |
+| Runaway experiments | Duration cap (`max_duration_seconds` ≤ 3600), one active run at a time, explicit `--yes` after showing the blast radius |
+| Diagnosis agent changing things | Separate `claude -p` process with a short-lived token of a read-only ServiceAccount (no secrets, no exec, no writes); token only in that process's environment, never on disk |
+| Agent escaping its identity | `bin/kc` refuses `--kubeconfig`, `--token`, `--as`, `--context`, `--server`, `-f`…; output filtering via a stdin-only `bin/filt` instead of `grep`/`head` (which could read `~/.kube/config`) |
+| Agent reading secrets in source | Optional `source_dirs` are readable, but `.env*`, `*secret*`, `*.pem`, `*.key`, `.git/` are denied |
+
+Not a guarantee: run it against dev/staging namespaces you are allowed to break.
+
+## Experiments (v0.1)
+
+| type | does | rollback |
+|---|---|---|
+| `network-partition` | NetworkPolicy denying ingress to matching pods; `restart_targets` cuts existing connections | delete the policy |
+| `pod-delete` | delete matching pods | controller recreates them |
+| `scale-zero` | scale a Deployment/StatefulSet to 0 | scale back to the recorded count |
+
+`network-partition` needs a CNI that enforces NetworkPolicy (k3s, Calico, Cilium, …).
+GitOps self-heal (Argo CD, Flux) may revert `scale-zero` within minutes.
+
+## Diagnosis modes
+
+| | the agent is told | for |
+|---|---|---|
+| `diagnose <run-id>` | what was injected + the observer log | explain impact and recovery |
+| `diagnose <run-id> --blind` | only "users reported problems" + time window | evaluate the agent, game days |
+| `diagnose --symptom "..."` | your description | a real incident in that namespace |
+
+## Layout
+
+```
+skills/            the four skills (SKILL.md)
+scripts/chaos.py   engine: guards, inject, rollback timer, observer, diagnosis launcher
+prompts/           diagnosis agent system prompt
+rbac/reader.yaml   read-only identity template (rendered by `chaos.py rbac`)
+examples/          chaos.toml template, case study
+tests/             guard + wrapper tests: python3 -m unittest discover -s tests
+docs/design.md     design decisions
+```
+
+## Limitations
+
+No node-level faults (CPU/memory stress, node network), no Chaos Mesh/Litmus integration yet,
+one namespace per config, HTTP steady-state checks go through `kubectl port-forward`.
+
+## License
+
+MIT

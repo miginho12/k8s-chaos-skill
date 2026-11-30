@@ -1,0 +1,74 @@
+# k8s-chaos configuration — copy to your project root as chaos.toml
+# Every script reads this file directly; safety limits here cannot be overridden by the prompt.
+
+[target]
+namespace = "dev"          # the only namespace faults may be injected into
+# kube_context = "homelab" # optional; default is the current kubectl context
+
+[safety]
+# Refused even if [target].namespace is set to one of them.
+forbidden_namespaces = ["prod", "production", "kube-system", "kube-public", "monitoring", "argocd"]
+max_duration_seconds = 900 # hard cap; the auto-rollback timer never exceeds this
+abort_on_other_namespaces = ["prod"] # abort + roll back if pods here stop being Ready during a run
+
+# Steady state: what "healthy" means. Checked every interval during a run.
+[steady_state]
+interval_seconds = 15
+
+[[steady_state.http]]
+name = "live"
+service = "clog-dev"   # reached through kubectl port-forward to svc/<service>
+port = 80
+path = "/health/live"
+expect_status = 200
+
+[[steady_state.http]]
+name = "ready"
+service = "clog-dev"
+port = 80
+path = "/health/ready"
+expect_status = 200
+# Optional JSON field to record (shown in the log, not used for pass/fail)
+record_json_field = "status"
+
+[[steady_state.http]]
+name = "feed"
+service = "clog-dev"
+port = 80
+path = "/climbing-logs?page_size=1"
+expect_status = 200
+
+[[steady_state.restarts]]
+name = "api-restarts"
+selector = "app.kubernetes.io/instance=clog-dev,app.kubernetes.io/component=api"
+
+[observability]
+# namespace/service:port of Prometheus, queried through the API server proxy
+prometheus = "monitoring/monitoring-kube-prometheus-prometheus:9090"
+
+[diagnosis]
+service_account = "k8s-chaos-reader" # created by rbac/reader.yaml
+token_ttl = "1h"
+
+# ── Experiments ──
+[[experiments]]
+id = "redis-partition"
+type = "network-partition"
+selector = "app.kubernetes.io/instance=redis"
+restart_targets = true      # cut existing connections (conntrack keeps them otherwise)
+duration_seconds = 390
+hypothesis = "If Redis is unreachable, the API keeps serving reads (feed) and stays Ready as degraded; only login/upload fail."
+
+[[experiments]]
+id = "api-pod-kill"
+type = "pod-delete"
+selector = "app.kubernetes.io/instance=clog-dev,app.kubernetes.io/component=api"
+duration_seconds = 120
+hypothesis = "Deleting the API pod recovers within 60s and the feed has at most one failed sample."
+
+[[experiments]]
+id = "worker-down"
+type = "scale-zero"
+target = "deployment/clog-dev-worker"
+duration_seconds = 300
+hypothesis = "With no worker, uploads queue up and are processed after recovery; API is unaffected."

@@ -1,0 +1,58 @@
+# k8s-chaos — Claude Code용 카오스 엔지니어링 스킬
+
+내 Kubernetes 네임스페이스에서 **안전한** 카오스 엔지니어링 한 바퀴를 Claude Code로 돌립니다.
+
+```
+/k8s-chaos:chaos-plan      의존성 파악, 가설을 chaos.toml 에 작성           (조회만)
+/k8s-chaos:chaos-run       영향 범위 표시 → 승인 → 주입 → 관찰 → 자동 복구
+/k8s-chaos:chaos-diagnose  별도의 읽기 전용 에이전트가 원인 분석 보고서 작성
+/k8s-chaos:chaos-report    가설 대비 결과, 타임라인, 수정 전후 비교
+```
+
+[English README](README.md)
+
+## 왜 만들었나
+
+회복력 버그는 대부분 "의존성이 죽었을 때 앱이 어떻게 반응하는가"에 숨어 있습니다.
+캐시를 거치는 헬스체크, 큐 연결이 필수인 기동, rate limiter 뒤에 있는 메트릭 엔드포인트 같은 것들입니다.
+이런 버그는 의존성이 실제로 죽어야 드러납니다. 이 플러그인은 그 실험을 싸고 안전하게 반복할 수 있게 해 줍니다.
+
+홈랩 k3s 클러스터에서 직접 돌린 실험에서 나왔습니다.
+Redis를 끊자 API 전체가 CrashLoop에 빠졌고, 고친 뒤 같은 실험을 다시 돌려 재시작 0회를 확인했습니다.
+→ [사례 문서](examples/case-study-redis-partition.md)
+
+## 설치
+
+```text
+/plugin marketplace add miginho12/k8s-chaos-skill
+/plugin install k8s-chaos@k8s-chaos-skill
+```
+
+필요한 것:
+- **운영(prod)이 아닌** 네임스페이스에 접근할 수 있는 `kubectl`
+- Python 3.11 이상
+- 진단 기능을 쓰려면 `claude` CLI
+
+## 안전 모델
+
+안전장치는 모델에게 부탁하는 방식이 아니라 **코드와 RBAC로 강제**합니다.
+
+- `chaos.py`가 `chaos.toml`을 직접 읽어 금지 네임스페이스를 거부합니다. `kube-system` 등은 항상 거부됩니다.
+- 장애를 주입하기 **전에** 되돌릴 방법을 먼저 기록하고, **분리된 자동 복구 타이머**를 켭니다.
+  관찰 프로세스를 `kill -9`로 강제 종료한 상태에서도 타이머가 복구하는 것을 검증했습니다.
+- 보호 네임스페이스(`abort_on_other_namespaces`)의 Pod가 NotReady가 되면 즉시 복구합니다.
+- 진단 에이전트는 별도 `claude -p` 프로세스로 돌고, 읽기 전용 ServiceAccount의 단기 토큰만 씁니다.
+  토큰은 환경변수로만 전달하고 디스크에는 쓰지 않습니다.
+- 에이전트용 `bin/kc`는 `--kubeconfig`, `--token`, `--as`, `--context`, `-f` 등 우회 옵션을 거부합니다.
+  출력 정리는 `grep`이나 `head` 대신 표준입력만 읽는 `bin/filt`로 합니다(이 명령들은 파일을 직접 읽을 수 있기 때문).
+- 소스 코드 읽기를 허용해도 `.env*`, `*secret*`, `*.pem`, `*.key`, `.git/`는 읽을 수 없습니다.
+
+## 실험 종류 (v0.1)
+
+| 종류 | 내용 | 복구 |
+|---|---|---|
+| `network-partition` | 대상 Pod로 들어오는 트래픽을 NetworkPolicy로 차단. `restart_targets`를 켜면 기존 연결도 끊음 | 정책 삭제 |
+| `pod-delete` | 대상 Pod 삭제 | 컨트롤러가 다시 생성 |
+| `scale-zero` | Deployment/StatefulSet을 0으로 축소 | 기록해 둔 개수로 복원 |
+
+자세한 내용은 [README.md](README.md)와 [docs/design.md](docs/design.md)를 참고하세요.

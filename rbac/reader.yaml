@@ -1,0 +1,77 @@
+# k8s-chaos read-only identity for the diagnosis agent.
+# Rendered by `chaos.py rbac` from chaos.toml — do not apply this template directly.
+#   __NS__          target namespace           ([target].namespace)
+#   __SA__          service account name       ([diagnosis].service_account)
+#   __PROM_NS__     Prometheus namespace       ([observability].prometheus)
+#   __PROM_SVC__    Prometheus service:port
+#
+# What it can do: read workloads, pods, logs, events, services, endpoints,
+# configmaps, PVCs, network policies and pod metrics in __NS__; run Prometheus
+# queries through the API-server proxy.
+# What it cannot do: read secrets, exec/attach/port-forward, or write anything.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: __SA__
+  namespace: __NS__
+  labels: {app.kubernetes.io/part-of: k8s-chaos}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: __SA__
+  namespace: __NS__
+  labels: {app.kubernetes.io/part-of: k8s-chaos}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, services, endpoints, configmaps, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies, ingresses]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: __SA__
+  namespace: __NS__
+  labels: {app.kubernetes.io/part-of: k8s-chaos}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: __SA__}
+subjects: [{kind: ServiceAccount, name: __SA__, namespace: __NS__}]
+---
+# Prometheus queries via the API-server service proxy (GET only, one service).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: __SA__-prom-query
+  namespace: __PROM_NS__
+  labels: {app.kubernetes.io/part-of: k8s-chaos}
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: ["__PROM_SVC__"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: __SA__-prom-query
+  namespace: __PROM_NS__
+  labels: {app.kubernetes.io/part-of: k8s-chaos}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: __SA__-prom-query}
+subjects: [{kind: ServiceAccount, name: __SA__, namespace: __NS__}]

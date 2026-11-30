@@ -1,0 +1,15 @@
+{
+  "name": "k8s-chaos-skill",
+  "owner": {
+    "name": "miginho12"
+  },
+  "metadata": {
+    "description": "Kubernetes chaos engineering skills for Claude Code"
+  },
+  "plugins": [
+    {
+      "name": "k8s-chaos",
+      "source": "./"
+    }
+  ]
+}
