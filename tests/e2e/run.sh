@@ -25,8 +25,16 @@ run_exp() {  # run_exp <experiment> → sets RUN_ID
 }
 common_checks() {  # common_checks <run-id> <label>
   [[ "$(field "$1" status)" == done ]] && pass "$2: status=done" || fail "$2: status=$(field "$1" status)"
-  [[ "$(field "$1" rollback_reason)" == duration ]] && pass "$2: rolled back by duration" \
-    || fail "$2: rollback_reason=$(field "$1" rollback_reason)"
+  # Observer and detached timer race for the same deadline (the timer usually wins because
+  # the observer finishes its current sample first); either is a normal rollback.
+  # What matters is that the fault window matched duration_seconds (20s, +1 interval slack).
+  local reason window
+  reason="$(field "$1" rollback_reason)"
+  window="$(python3 -c 'import sys; from datetime import datetime as d; f="%Y-%m-%dT%H:%M:%SZ"
+print(int((d.strptime(sys.argv[2], f) - d.strptime(sys.argv[1], f)).total_seconds()))' \
+    "$(field "$1" injected_at)" "$(field "$1" rolled_back_at)" 2>/dev/null)"
+  [[ "$reason" == duration || "$reason" == timer ]] && (( ${window:-999} >= 20 && ${window:-999} <= 30 )) \
+    && pass "$2: rolled back after ${window}s ($reason)" || fail "$2: rollback reason=$reason window=${window:-?}s"
   phase "$1" after | tail -1 | grep -q ' OK ' && pass "$2: steady state recovered" \
     || fail "$2: last 'after' sample not OK: $(phase "$1" after | tail -1)"
 }
