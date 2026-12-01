@@ -34,6 +34,8 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -257,6 +259,15 @@ class RunState:
         return d
 
 
+@contextmanager
+def run_lock(rs: RunState) -> Iterator[None]:
+    """Serializes inject and rollback of one run (observer, timer and manual rollback)."""
+    rs.lock.touch(exist_ok=True)
+    with rs.lock.open("r") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        yield
+
+
 def log(rs: RunState, line: str) -> None:
     stamp = datetime.now(UTC).strftime("%H:%M:%S")
     text = f"{stamp} {line}"
@@ -287,7 +298,20 @@ def blast_radius(cfg: Config, e: Experiment) -> dict:
 
 
 def inject(cfg: Config, e: Experiment, rs: RunState) -> dict:
-    """Apply the fault and return the undo record. Writes state BEFORE changing the cluster."""
+    """Apply the fault and return the undo record.
+
+    The rollback timer is armed before this is called, so it may fire at any moment. Holding
+    the run lock makes that race safe: a rollback either ran first (we refuse to inject) or
+    waits until the undo is recorded and the change applied (it then undoes it).
+    """
+    with run_lock(rs):
+        if rs.read().get("rolled_back_at"):
+            raise RuntimeError("run was rolled back before the fault was injected — nothing changed")
+        return _inject_locked(cfg, e, rs)
+
+
+def _inject_locked(cfg: Config, e: Experiment, rs: RunState) -> dict:
+    """Writes the undo record BEFORE changing the cluster."""
     run_id = rs.dir.name
     if e.type == "network-partition":
         name = f"k8s-chaos-{e.id}"[:63]
@@ -330,9 +354,7 @@ def apply_stdin(cfg: Config, obj: dict) -> None:
 
 def rollback(cfg: Config, rs: RunState, reason: str) -> bool:
     """Undo the recorded change. Idempotent and safe to call concurrently (file lock)."""
-    rs.lock.touch(exist_ok=True)
-    with rs.lock.open("r") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+    with run_lock(rs):
         st = rs.read()
         if st.get("rolled_back_at"):
             return False
@@ -458,12 +480,13 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
             line, _ok = sample_line(cfg, pf, "baseline")
             log(rs, line)
             time.sleep(cfg.interval)
-        st = rs.read()
+        # Arm the timer BEFORE touching the cluster: if this process dies at any point after
+        # inject() starts, the detached timer is already running to undo it.
+        rs.update(timer_pid=arm_timer(cfg, rs.dir.name, e.duration_seconds), timer_armed_at=now_iso())
         deadline = time.time() + e.duration_seconds
         log(rs, f"INJECT {e.type} ({e.id}) — auto-rollback in {e.duration_seconds}s")
         inject(cfg, e, rs)
         rs.update(status="injected", injected_at=now_iso())
-        st = rs.update(timer_pid=arm_timer(cfg, rs.dir.name, e.duration_seconds))
         pf.reset()  # targets may be restarting; reconnect lazily
         while time.time() < deadline and not rs.read().get("rolled_back_at"):
             for ns, base in abort_base.items():
@@ -490,7 +513,9 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
     finally:
         pf.close()
         st = rs.read()
-        if st.get("status") == "injected" and not st.get("rolled_back_at"):
+        # undo is recorded before the cluster changes, so this also covers an inject() that
+        # failed halfway (status still "created")
+        if st.get("undo") and not st.get("rolled_back_at"):
             rollback(cfg, rs, "observer-exit")
             log(rs, "ROLLBACK (observer exited early)")
 

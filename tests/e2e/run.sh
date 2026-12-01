@@ -85,12 +85,12 @@ OBS=$!
 RUN_ID=""
 for _ in $(seq 60); do
   RUN_ID="$(sed -n 's/^run_id=\([^ ]*\).*/\1/p' "$WORK/kill9.out" | head -1)"
-  # wait for timer_pid, not just status=injected: the timer is armed right after injecting
-  [[ -n "$RUN_ID" && -n "$(field "$RUN_ID" timer_pid 2>/dev/null)" ]] && break
+  # the timer is armed before injecting, so status=injected implies timer_pid is set
+  [[ -n "$RUN_ID" && "$(field "$RUN_ID" status 2>/dev/null)" == injected ]] && break
   sleep 1
 done
-if [[ -z "$(field "$RUN_ID" timer_pid 2>/dev/null)" ]]; then
-  fail "kill-9: rollback timer never armed"; kill -9 "$OBS" 2>/dev/null
+if [[ "$(field "$RUN_ID" status 2>/dev/null)" != injected || -z "$(field "$RUN_ID" timer_pid 2>/dev/null)" ]]; then
+  fail "kill-9: run never reached 'injected' with a timer armed"; kill -9 "$OBS" 2>/dev/null
 else
   kill -9 "$OBS"; wait "$OBS" 2>/dev/null
   pkill -f "port-forward svc/frontend" 2>/dev/null  # orphaned tunnels of the killed observer
