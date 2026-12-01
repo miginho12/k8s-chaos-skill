@@ -22,9 +22,12 @@ crash-looped the whole API, the fix was verified by re-running the same experime
      (`rbac/reader.yaml`), so even a wrong command cannot change the cluster.
    - The token lives only in an environment variable, never on disk.
 2. **Every injection has a rollback that runs without Claude.**
-   Injection records what it changed in a run-state file and arms a detached
-   timer; when the timer fires (or `chaos.py rollback` is called, or the observer
-   aborts) the change is undone. A crashed Claude session cannot leave a fault behind.
+   A detached timer is armed *before* the cluster changes, and injection records
+   what it will change in a run-state file before changing it; when the timer fires
+   (or `chaos.py rollback` is called, or the observer aborts) the change is undone.
+   Inject and rollback take the same file lock: a rollback that comes first makes
+   inject refuse, one that comes during inject waits and then undoes it. A crashed
+   Claude session cannot leave a fault behind.
 3. **Human approval before any fault.** `run` prints the blast radius and asks.
    `--yes` exists only for CI-like automation the user opts into.
 4. **Facts vs. guesses.** The diagnosis report separates observed evidence from

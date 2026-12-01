@@ -51,7 +51,7 @@ Safety is enforced by code and RBAC — not by asking the model nicely.
 | Risk | Guard |
 |---|---|
 | Wrong namespace | `chaos.py` reads `chaos.toml` itself; `forbidden_namespaces` + an always-on floor (`kube-system`, …) are refused whatever the prompt says |
-| Fault left behind | Every injection records its undo *before* changing the cluster and arms a **detached rollback timer** — verified to roll back after the observer was `kill -9`ed |
+| Fault left behind | A **detached rollback timer** is armed and the undo recorded *before* the cluster changes; inject and rollback share a lock, so the timer can fire at any moment without leaving a fault. Verified in CI by `kill -9` of the observer |
 | Blast radius creep | `abort_on_other_namespaces`: if pods there become NotReady during a run, it rolls back immediately |
 | Runaway experiments | Duration cap (`max_duration_seconds` ≤ 3600), one active run at a time, explicit `--yes` after showing the blast radius |
 | Diagnosis agent changing things | Separate `claude -p` process with a short-lived token of a read-only ServiceAccount (no secrets, no exec, no writes); token only in that process's environment, never on disk |
