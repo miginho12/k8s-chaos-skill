@@ -1,0 +1,49 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11" # the minimum we claim (tomllib)
+      - run: python -m unittest discover -s tests -v
+
+  e2e:
+    needs: unit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: chaos-e2e
+      - name: versions
+        run: kind version; kubectl version; kubectl get pods -n kube-system -o wide
+      - name: e2e (pod-delete, network-partition, scale-zero, kill -9, guards)
+        run: CHAOS_E2E_WORK="$RUNNER_TEMP/chaos-e2e" bash tests/e2e/run.sh
+      - name: upload run logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-runs-${{ matrix.os }}
+          path: ${{ runner.temp }}/chaos-e2e/.chaos/
+          include-hidden-files: true
+          if-no-files-found: warn
