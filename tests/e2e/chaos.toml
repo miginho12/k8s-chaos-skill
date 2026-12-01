@@ -1,0 +1,49 @@
+# e2e config — used by tests/e2e/run.sh against a throwaway kind cluster.
+[target]
+namespace = "chaos-e2e"
+
+[safety]
+forbidden_namespaces = ["default"]
+max_duration_seconds = 120
+
+[steady_state]
+interval_seconds = 5
+
+[[steady_state.http]]
+name = "front"
+service = "frontend"
+port = 80
+path = "/"
+expect_status = 200
+
+[[steady_state.http]]
+name = "api"
+service = "frontend"
+port = 80
+path = "/api"
+expect_status = 200
+
+[[steady_state.restarts]]
+name = "backend"
+selector = "app=backend"
+
+[[experiments]]
+id = "backend-kill"
+type = "pod-delete"
+selector = "app=backend"
+duration_seconds = 20
+hypothesis = "The backend pod is replaced and Ready again before rollback."
+
+[[experiments]]
+id = "backend-partition"
+type = "network-partition"
+selector = "app=backend"
+duration_seconds = 20
+hypothesis = "frontend /api fails while backend ingress is blocked; / keeps working."
+
+[[experiments]]
+id = "backend-down"
+type = "scale-zero"
+target = "deployment/backend"
+duration_seconds = 20
+hypothesis = "frontend /api fails with no backend; replicas are restored after rollback."
