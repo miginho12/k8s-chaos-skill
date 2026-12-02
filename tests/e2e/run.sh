@@ -68,7 +68,11 @@ phase "$RUN_ID" chaos | grep -Eq 'BAD .*api=(5[0-9][0-9]|ERR)' && pass "partitio
   || fail "partition: /api never failed — NetworkPolicy not enforced by this CNI?"
 phase "$RUN_ID" chaos | grep -q 'front=200' && ! phase "$RUN_ID" chaos | grep -Eq 'front=([^2]|ERR)' \
   && pass "partition: frontend itself unaffected" || fail "partition: frontend / failed too"
+verdict="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("probe", {}).get("verdict", ""))' "$WORK/.chaos/runs/$RUN_ID/state.json")"
+[[ "$verdict" == enforced ]] && pass "partition: probe verified the CNI enforces it" || fail "partition: probe verdict=$verdict"
 [[ -z "$(k get networkpolicy -o name)" ]] && pass "partition: NetworkPolicy removed" || fail "partition: NetworkPolicy left behind"
+sleep 5  # probe pods are deleted with --wait=false
+[[ -z "$(k get pods -l k8s-chaos/run-id -o name)" ]] && pass "partition: probe pods cleaned up" || fail "partition: probe pods left: $(k get pods -l k8s-chaos/run-id -o name)"
 common_checks "$RUN_ID" partition
 wait_ready
 

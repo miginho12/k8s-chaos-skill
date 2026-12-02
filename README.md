@@ -68,7 +68,13 @@ Not a guarantee: run it against dev/staging namespaces you are allowed to break.
 | `pod-delete` | delete matching pods | controller recreates them |
 | `scale-zero` | scale a Deployment/StatefulSet to 0 | scale back to the recorded count |
 
-`network-partition` needs a CNI that enforces NetworkPolicy (k3s, Calico, Cilium, …).
+`network-partition` needs a CNI that enforces NetworkPolicy (k3s, Calico, Cilium, kindnet in
+kind ≥ 0.33, …). The engine **verifies it**: a throwaway probe pod (`busybox:1.36`, non-root,
+`[probe].image` to change) opens a fresh TCP connection to a target pod before and after the
+cut. If it still connects after, the run is rolled back and fails as `not-enforced` instead of
+looking like "the app survived". If the baseline probe cannot run (no TCP port — set
+`probe_port`; image pull; admission), the run continues with `verdict: inconclusive` in
+`state.json`. Needs `create pods` in the namespace.
 GitOps self-heal (Argo CD, Flux) may revert `scale-zero` within minutes.
 
 ## Diagnosis modes

@@ -56,4 +56,10 @@ Redis를 끊자 API 전체가 CrashLoop에 빠졌고, 고친 뒤 같은 실험�
 | `pod-delete` | 대상 Pod 삭제 | 컨트롤러가 다시 생성 |
 | `scale-zero` | Deployment/StatefulSet을 0으로 축소 | 기록해 둔 개수로 복원 |
 
+`network-partition`은 NetworkPolicy를 지원하는 CNI가 필요합니다. 엔진이 **직접 확인**합니다:
+주입 전후로 프로브 Pod(`busybox:1.36`, 비root)가 대상 Pod에 새 TCP 연결을 시도하고,
+주입 후에도 연결되면 "앱이 버텼다"로 보이는 대신 즉시 복구하고 `not-enforced`로 실패합니다.
+주입 전 프로브가 돌지 못하면(TCP 포트 없음 → `probe_port` 지정, 이미지 pull, 보안 정책)
+실험은 계속되고 `state.json`에 `inconclusive`가 남습니다.
+
 자세한 내용은 [README.md](README.md)와 [docs/design.md](docs/design.md)를 참고하세요.

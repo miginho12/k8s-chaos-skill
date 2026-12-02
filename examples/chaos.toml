@@ -46,6 +46,11 @@ selector = "app.kubernetes.io/instance=clog-dev,app.kubernetes.io/component=api"
 # namespace/service:port of Prometheus, queried through the API server proxy
 prometheus = "monitoring/monitoring-kube-prometheus-prometheus:9090"
 
+# network-partition is verified by a short-lived, non-root probe pod (nc -z to a target pod).
+# Change the image if your cluster cannot pull from Docker Hub.
+# [probe]
+# image = "registry.example.com/mirror/busybox:1.36"
+
 [diagnosis]
 service_account = "k8s-chaos-reader" # created by rbac/reader.yaml
 token_ttl = "1h"

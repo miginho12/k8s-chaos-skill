@@ -44,6 +44,7 @@ from pathlib import Path
 EXPERIMENT_TYPES = ("pod-delete", "network-partition", "scale-zero")
 SELECTOR_RE = re.compile(r"^[A-Za-z0-9./_-]+=[A-Za-z0-9._-]+(,[A-Za-z0-9./_-]+=[A-Za-z0-9._-]+)*$")
 TARGET_RE = re.compile(r"^(deployment|statefulset)/[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9./:@_-]{0,250}$")
 PROM_RE = re.compile(r"^[a-z0-9-]+/[a-z0-9-]+:[0-9]+$")
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 # Never readable by the diagnosis agent, even inside source_dirs
@@ -52,6 +53,9 @@ DEFAULT_POST_OBSERVE_S = 90
 # The observer rolls back exactly at duration_seconds; the detached timer is the backstop for a
 # dead observer, so it fires this much later (never past max_duration_seconds).
 TIMER_GRACE_S = 5
+DEFAULT_PROBE_IMAGE = "busybox:1.36"  # multi-arch; `nc -z -w` works as non-root
+PROBE_POD_TIMEOUT_S = 60  # image pull + run; longer means "inconclusive"
+PROBE_TARGET_WAIT_S = 30
 LABEL_RUN = "k8s-chaos/run-id"
 
 
@@ -71,6 +75,7 @@ class Experiment:
     selector: str = ""
     target: str = ""
     restart_targets: bool = False
+    probe_port: int = 0  # network-partition: port to probe (default: the pod's first containerPort)
 
 
 @dataclass
@@ -91,6 +96,7 @@ class Config:
     max_turns: int = 30
     model: str | None = None
     report_language: str = "English"
+    probe_image: str = DEFAULT_PROBE_IMAGE
     experiments: dict[str, Experiment] = field(default_factory=dict)
 
     @property
@@ -130,6 +136,7 @@ def load_config(path: Path) -> Config:
         max_turns=int(diag.get("max_turns", 30)),
         model=diag.get("model") or None,
         report_language=diag.get("report_language", "English"),
+        probe_image=raw.get("probe", {}).get("image", DEFAULT_PROBE_IMAGE),
     )
     for e in raw.get("experiments", []):
         exp = Experiment(
@@ -140,6 +147,7 @@ def load_config(path: Path) -> Config:
             selector=e.get("selector", ""),
             target=e.get("target", ""),
             restart_targets=bool(e.get("restart_targets", False)),
+            probe_port=int(e.get("probe_port", 0)),
         )
         if exp.id in cfg.experiments:
             raise GuardError(f"duplicate experiment id: {exp.id}")
@@ -162,6 +170,8 @@ def validate_config(cfg: Config) -> None:
         raise GuardError("steady_state.interval_seconds must be >= 5")
     if cfg.prometheus and not PROM_RE.fullmatch(cfg.prometheus):
         raise GuardError("[observability].prometheus must be 'namespace/service:port'")
+    if not IMAGE_RE.fullmatch(cfg.probe_image):
+        raise GuardError("[probe].image is not a valid image reference")
     if not 1 <= cfg.max_turns <= 100:
         raise GuardError("[diagnosis].max_turns must be 1..100")
     for d in cfg.source_dirs:
@@ -181,6 +191,8 @@ def validate_experiment(cfg: Config, e: Experiment) -> None:
     if e.type in ("pod-delete", "network-partition"):
         if not SELECTOR_RE.fullmatch(e.selector):
             raise GuardError(f"{e.id}: selector must be 'key=value[,key=value]' (equality only)")
+    if not 0 <= e.probe_port <= 65535:
+        raise GuardError(f"{e.id}: probe_port must be 0..65535")
     if e.type == "scale-zero" and not TARGET_RE.fullmatch(e.target):
         raise GuardError(f"{e.id}: target must be deployment/<name> or statefulset/<name>")
 
@@ -292,6 +304,9 @@ def blast_radius(cfg: Config, e: Experiment) -> dict:
     if e.type in ("pod-delete", "network-partition"):
         ps = pods(cfg, e.selector)
         info["pods"] = [p["metadata"]["name"] for p in ps]
+        if e.type == "network-partition":
+            info["probe"] = (f"creates 2 short-lived pods ({cfg.probe_image}, non-root) in {cfg.namespace} "
+                             "to verify the NetworkPolicy is enforced")
         if not ps:
             raise GuardError(f"{e.id}: selector '{e.selector}' matches no pods in {cfg.namespace}")
     else:
@@ -354,6 +369,106 @@ def apply_stdin(cfg: Config, obj: dict) -> None:
     r = subprocess.run(cmd, input=json.dumps(obj), capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise RuntimeError(f"kubectl apply failed: {r.stderr.strip()[:300]}")
+
+
+def probe_target(cfg: Config, e: Experiment) -> tuple[str, int] | None:
+    """(pod IP, port) of a running target pod, or None if there is nothing to probe."""
+    for p in pods(cfg, e.selector):
+        ip = p.get("status", {}).get("podIP")
+        if not ip or p.get("status", {}).get("phase") != "Running" or p["metadata"].get("deletionTimestamp"):
+            continue
+        port = e.probe_port
+        if not port:
+            for c in p.get("spec", {}).get("containers", []):
+                for cp in c.get("ports", []):
+                    if cp.get("protocol", "TCP") == "TCP" and cp.get("containerPort"):
+                        port = cp["containerPort"]
+                        break
+                if port:
+                    break
+        return (ip, port) if port else None
+    return None
+
+
+def probe_connect(cfg: Config, rs: RunState, e: Experiment, tag: str) -> tuple[bool | None, str]:
+    """Open a fresh TCP connection to a target pod from a throwaway pod in the namespace.
+
+    Returns (True, detail) if it connected, (False, detail) if it did not, (None, detail) if
+    the probe itself could not run (no port, image pull, admission, timeout) — inconclusive.
+    A fresh connection matters: NetworkPolicy does not cut connections that already exist.
+    """
+    target = probe_target(cfg, e)
+    for _ in range(PROBE_TARGET_WAIT_S):  # restart_targets: replacement pods may still be starting
+        if target is not None:
+            break
+        time.sleep(1)
+        target = probe_target(cfg, e)
+    if target is None:
+        return None, "no running target pod with a TCP port (set probe_port)"
+    ip, port = target
+    name = f"k8s-chaos-probe-{tag}-{os.getpid()}-{int(time.time()) % 100000}"
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": name, "namespace": cfg.namespace, "labels": {LABEL_RUN: rs.dir.name}},
+        "spec": {
+            "restartPolicy": "Never",
+            "automountServiceAccountToken": False,
+            "securityContext": {"runAsNonRoot": True, "runAsUser": 65534, "runAsGroup": 65534,
+                                "seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [{
+                "name": "probe",
+                "image": cfg.probe_image,
+                "command": ["nc", "-z", "-w", "3", ip, str(port)],
+                "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+                                    "capabilities": {"drop": ["ALL"]}},
+                "resources": {"requests": {"cpu": "10m", "memory": "8Mi"},
+                              "limits": {"cpu": "100m", "memory": "16Mi"}},
+            }],
+        },
+    }
+    try:
+        apply_stdin(cfg, pod)
+        end = time.time() + PROBE_POD_TIMEOUT_S
+        while time.time() < end:
+            phase = kjson(cfg, "get", "pod", name).get("status", {}).get("phase")
+            if phase == "Succeeded":
+                return True, f"connected to {ip}:{port}"
+            if phase == "Failed":
+                return False, f"could not connect to {ip}:{port}"
+            time.sleep(1)
+        return None, f"probe pod did not finish in {PROBE_POD_TIMEOUT_S}s (image pull?)"
+    except RuntimeError as ex:
+        return None, f"probe pod failed to run: {str(ex)[:200]}"
+    finally:
+        kubectl(cfg, "delete", "pod", name, "--ignore-not-found", "--wait=false", check=False)
+
+
+def verify_partition(cfg: Config, e: Experiment, rs: RunState) -> None:
+    """After a network-partition inject: prove the CNI enforces it, or roll back and fail.
+
+    Without this, a CNI that ignores NetworkPolicy (e.g. plain Flannel) makes the run look
+    like "the app survived" when nothing was cut.
+    """
+    probe = rs.read().get("probe", {})
+    after: bool | None = None
+    if probe.get("before") is not True:
+        verdict, detail = "inconclusive", f"baseline probe did not connect ({probe.get('before_detail')})"
+    else:
+        after, detail = probe_connect(cfg, rs, e, "after")
+        if rs.read().get("rolled_back_at"):
+            verdict, detail = "inconclusive", "rolled back before the probe finished"
+        else:
+            verdict = {True: "not-enforced", False: "enforced", None: "inconclusive"}[after]
+    rs.update(probe={**probe, "after": after, "after_detail": detail, "verdict": verdict})
+    log(rs, f"PROBE after inject: {verdict} — {detail}")
+    if verdict == "not-enforced":
+        rollback(cfg, rs, "not-enforced")
+        log(rs, "ROLLBACK (NetworkPolicy not enforced)")
+        raise RuntimeError(
+            "the NetworkPolicy was created but NOT enforced — a fresh connection to the target still "
+            "succeeded. This cluster's CNI probably does not implement NetworkPolicy, so the "
+            "experiment would prove nothing. Rolled back.")
 
 
 def rollback(cfg: Config, rs: RunState, reason: str) -> bool:
@@ -500,6 +615,11 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
             line, _ok = sample_line(cfg, pf, "baseline")
             log(rs, line)
             time.sleep(cfg.interval)
+        if e.type == "network-partition":
+            # baseline: the probe must connect BEFORE the cut, or its "after" result means nothing
+            ok, detail = probe_connect(cfg, rs, e, "before")
+            rs.update(probe={"before": ok, "before_detail": detail})
+            log(rs, f"PROBE before inject: {'connected' if ok else 'inconclusive'} — {detail}")
         # Arm the timer BEFORE touching the cluster: if this process dies at any point after
         # inject() starts, the detached timer is already running to undo it.
         rs.update(timer_pid=arm_timer(cfg, rs.dir.name, timer_seconds(cfg, e)), timer_armed_at=now_iso())
@@ -511,6 +631,8 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
         log(rs, f"INJECT {e.type} ({e.id}) — auto-rollback in {e.duration_seconds}s")
         inject(cfg, e, rs)
         rs.update(status="injected", injected_at=now_iso())
+        if e.type == "network-partition":
+            verify_partition(cfg, e, rs)
         pf.reset()  # targets may be restarting; reconnect lazily
         while not done.is_set() and not rs.read().get("rolled_back_at"):
             for ns, base in abort_base.items():
@@ -556,7 +678,8 @@ def cmd_check(cfg: Config, _args: argparse.Namespace) -> int:
         if not shutil.which(tool):
             raise GuardError(f"{tool} not found in PATH")
     kubectl(cfg, "get", "namespace", cfg.namespace, ns="default")
-    for verb, res in (("delete", "pods"), ("create", "networkpolicies"), ("patch", "deployments/scale")):
+    for verb, res in (("delete", "pods"), ("create", "networkpolicies"), ("patch", "deployments/scale"),
+                     ("create", "pods")):  # create pods: network-partition enforcement probe
         ok = kubectl(cfg, "auth", "can-i", verb, res, check=False).strip() == "yes"
         print(f"can-i {verb} {res}: {'yes' if ok else 'NO'}")
     print(f"experiments: {', '.join(cfg.experiments) or '(none)'}")
