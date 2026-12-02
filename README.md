@@ -9,7 +9,28 @@ Run a small, **safe** chaos engineering loop on your own Kubernetes namespace fr
 /k8s-chaos:chaos-report    hypothesis vs. result, timeline, before/after comparison
 ```
 
-[한국어 README](README.ko.md)
+[한국어 README](README.ko.md) ·
+[![test](https://github.com/miginho12/k8s-chaos-skill/actions/workflows/e2e.yml/badge.svg)](https://github.com/miginho12/k8s-chaos-skill/actions/workflows/e2e.yml)
+
+## Status: experimental (v0.1)
+
+Small and deliberately narrow — a way to start chaos experiments safely on a dev namespace,
+not a replacement for Chaos Mesh or Litmus. What has actually been verified:
+
+| What | How | Where |
+|---|---|---|
+| Safety guards (forbidden namespaces, duration cap, `--yes`, selector/flag injection) | unit tests | CI, every PR |
+| Inject/rollback ordering and races (timer armed first, shared lock, on-time rollback) | unit tests, kubectl mocked | CI, every PR |
+| `pod-delete`, `network-partition`, `scale-zero`: inject → observe → rollback on time | e2e | kind 0.33 (k8s 1.37, kindnet), x86_64 **and** arm64, every PR |
+| Rollback by the detached timer after `kill -9` of the observer | e2e | same |
+| `network-partition` enforcement probe — `enforced` path | e2e | kindnet |
+| `network-partition` enforcement probe — `not-enforced` path | unit tests only | — |
+| Real application | manual | single-node k3s homelab (arm64): `pod-delete` through the skills; the Redis case study used the prototype this engine came from |
+| `chaos-diagnose` agent | manual, 4 runs (2 on the prototype with written evaluations, normal + blind on the plugin) | homelab only — needs Claude auth, so not in CI; findings were mostly right with some wrong guesses (see the case study) |
+
+**Not verified yet:** multi-node and managed clusters (EKS/GKE/AKS), other CNIs (Calico,
+Cilium), `not-enforced` on a real CNI that ignores NetworkPolicy, `scale-zero` under GitOps
+self-heal (it gets reverted). Reports from other setups are welcome.
 
 ## Why
 

@@ -9,7 +9,28 @@
 /k8s-chaos:chaos-report    가설 대비 결과, 타임라인, 수정 전후 비교
 ```
 
-[English README](README.md)
+[English README](README.md) ·
+[![test](https://github.com/miginho12/k8s-chaos-skill/actions/workflows/e2e.yml/badge.svg)](https://github.com/miginho12/k8s-chaos-skill/actions/workflows/e2e.yml)
+
+## 상태: 실험적 (v0.1)
+
+범위를 일부러 좁게 잡은 도구입니다. dev 네임스페이스에서 카오스 실험을 안전하게 시작하는 용도이고,
+Chaos Mesh나 Litmus를 대체하지 않습니다. 실제로 검증한 범위:
+
+| 항목 | 방법 | 환경 |
+|---|---|---|
+| 안전장치(금지 네임스페이스, 시간 상한, `--yes`, 선택자·플래그 주입) | 단위 테스트 | CI, 모든 PR |
+| 주입·복구 순서와 경쟁 상태(타이머 선행, 공용 잠금, 정시 복구) | 단위 테스트(kubectl 모킹) | CI, 모든 PR |
+| `pod-delete`, `network-partition`, `scale-zero`: 주입 → 관찰 → 정시 복구 | e2e | kind 0.33(k8s 1.37, kindnet), x86_64 **와** arm64, 모든 PR |
+| 관찰 프로세스 `kill -9` 후 분리 타이머의 복구 | e2e | 위와 같음 |
+| `network-partition` 적용 확인 프로브 — `enforced` 경로 | e2e | kindnet |
+| `network-partition` 적용 확인 프로브 — `not-enforced` 경로 | 단위 테스트만 | — |
+| 실제 애플리케이션 | 수동 | 단일 노드 k3s 홈랩(arm64): 스킬로 `pod-delete`, Redis 사례는 이 엔진의 전신인 프로토타입으로 실행 |
+| `chaos-diagnose` 에이전트 | 수동 4회(프로토타입 2회는 평가 기록 있음, 플러그인 일반·블라인드) | 홈랩만 — Claude 인증이 필요해 CI 제외. 대부분 맞았지만 틀린 추측도 있었음(사례 문서 참고) |
+
+**아직 검증 안 됨:** 멀티 노드·관리형 클러스터(EKS/GKE/AKS), 다른 CNI(Calico, Cilium),
+NetworkPolicy를 무시하는 실제 CNI에서의 `not-enforced`, GitOps 자동 복구 환경의 `scale-zero`(되돌려짐).
+다른 환경에서 돌려 본 결과 공유를 환영합니다.
 
 ## 왜 만들었나
 
