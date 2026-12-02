@@ -42,7 +42,7 @@ class OrderingTests(unittest.TestCase):
         patches = [
             mock.patch.object(chaos, "kubectl", side_effect=lambda _c, *a, **_k: self.events.append("kubectl " + " ".join(a)) or ""),
             mock.patch.object(chaos, "apply_stdin", side_effect=lambda _c, o: self.events.append("apply " + o["kind"])),
-            mock.patch.object(chaos, "arm_timer", side_effect=lambda *_a: self.events.append("arm_timer") or 4242),
+            mock.patch.object(chaos, "arm_timer", side_effect=lambda _c, _r, secs: self.events.append(f"arm_timer {secs}") or 4242),
         ]
         for p in patches:
             p.start()
@@ -64,10 +64,43 @@ class OrderingTests(unittest.TestCase):
         rs = self.new_run("kill")
         self.observe_fast("kill", rs)
         first_change = next(i for i, ev in enumerate(self.events) if ev.startswith("kubectl delete"))
-        self.assertLess(self.events.index("arm_timer"), first_change, self.events)
+        self.assertLess(self.events.index("arm_timer 6"), first_change, self.events)
         st = rs.read()
         self.assertEqual(st["timer_pid"], 4242)
         self.assertLessEqual(st["timer_armed_at"], st["injected_at"])
+
+    def test_timer_backstop_has_grace_but_never_exceeds_cap(self) -> None:
+        e = self.cfg.experiments["kill"]  # duration 1
+        self.assertEqual(chaos.timer_seconds(self.cfg, e), 1 + chaos.TIMER_GRACE_S)
+        self.cfg.max_duration = 3
+        self.assertEqual(chaos.timer_seconds(self.cfg, e), 3)
+        self.cfg.max_duration = 1  # duration == cap → no grace at all
+        self.assertEqual(chaos.timer_seconds(self.cfg, e), 1)
+
+    def test_observer_rolls_back_on_time_despite_slow_sample(self) -> None:
+        rs = self.new_run("cut")  # duration 1s
+        stamps: dict[str, float] = {}
+        slow = threading.Event()
+
+        def slow_sample(_cfg, _pf, phase):
+            if phase == "chaos":
+                slow.wait(3)  # e.g. a check timing out through a broken tunnel
+            return f"{phase} OK", True
+
+        def kubectl(_c, *a, **_k):
+            if a[:2] == ("delete", "networkpolicy"):
+                stamps["undo"] = time.monotonic()
+            return ""
+
+        def apply(_c, _o):
+            stamps["inject"] = time.monotonic()
+
+        with mock.patch.object(chaos, "sample_line", side_effect=slow_sample), \
+             mock.patch.object(chaos, "kubectl", side_effect=kubectl), \
+             mock.patch.object(chaos, "apply_stdin", side_effect=apply):
+            self.observe_fast("cut", rs)
+        self.assertLess(stamps["undo"] - stamps["inject"], 2.0, "rollback waited for the slow sample")
+        self.assertEqual(rs.read()["rollback_reason"], "duration")
 
     def test_timer_fired_first_blocks_inject(self) -> None:
         rs = self.new_run("cut")
