@@ -18,6 +18,9 @@ If a second run id is given (the same experiment before a fix), compare the two.
 1. **Experiment** — type, target, duration, environment (context/namespace), date.
 2. **Hypothesis → verdict** — held / did not hold / partially, in one sentence.
 3. **Timeline (UTC)** — inject, first BAD sample, recovery, rollback (+ reason), end.
+   Rollback reasons: `duration` = normal end; `timer` = the observer died and the detached
+   backstop undid the fault (say so — the `after` samples are then missing); `abort:<ns>` =
+   a protected namespace degraded; `interrupted` / `observer-exit` / `manual` = stopped early.
 4. **Steady state** — per check: share of OK samples during `chaos`, longest BAD streak,
    restarts before → after. Compute these from `observe.log`; do not estimate.
 5. **Why** — the diagnosis findings that are backed by evidence; mark inferences.

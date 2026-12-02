@@ -30,6 +30,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.error
@@ -48,6 +49,9 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 # Never readable by the diagnosis agent, even inside source_dirs
 SECRET_GLOBS = ("**/.env*", "**/*secret*", "**/*.pem", "**/*.key", "**/id_rsa*", "**/.git/**")
 DEFAULT_POST_OBSERVE_S = 90
+# The observer rolls back exactly at duration_seconds; the detached timer is the backstop for a
+# dead observer, so it fires this much later (never past max_duration_seconds).
+TIMER_GRACE_S = 5
 LABEL_RUN = "k8s-chaos/run-id"
 
 
@@ -369,6 +373,11 @@ def rollback(cfg: Config, rs: RunState, reason: str) -> bool:
         return True
 
 
+def timer_seconds(cfg: Config, e: Experiment) -> int:
+    """Backstop delay: duration + grace, capped by max_duration_seconds (validated >= duration)."""
+    return min(e.duration_seconds + TIMER_GRACE_S, cfg.max_duration)
+
+
 def arm_timer(cfg: Config, run_id: str, seconds: int) -> int:
     """Detached process that rolls back after `seconds`, even if Claude/terminal dies."""
     cmd = [sys.executable, str(Path(__file__).resolve()), "--config", str(cfg.path),
@@ -472,9 +481,20 @@ def sample_line(cfg: Config, pf: PortForwards, phase: str) -> tuple[str, bool]:
     return f"{phase:<8} {'OK ' if healthy else 'BAD'} " + " ".join(parts), healthy
 
 
+def _deadline_rollback(cfg: Config, rs: RunState, done: threading.Event) -> None:
+    try:
+        rollback(cfg, rs, "duration")
+    except Exception as ex:  # the main loop retries; the detached timer is still armed
+        log(rs, f"deadline rollback failed, retrying from the main loop: {ex}")
+    finally:
+        done.set()
+
+
 def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2) -> None:
     pf = PortForwards(cfg)
     abort_base = {ns: not_ready_pods(cfg, ns) for ns in cfg.abort_namespaces}
+    done = threading.Event()
+    deadline_timer: threading.Timer | None = None
     try:
         for _ in range(baseline_samples):
             line, _ok = sample_line(cfg, pf, "baseline")
@@ -482,13 +502,17 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
             time.sleep(cfg.interval)
         # Arm the timer BEFORE touching the cluster: if this process dies at any point after
         # inject() starts, the detached timer is already running to undo it.
-        rs.update(timer_pid=arm_timer(cfg, rs.dir.name, e.duration_seconds), timer_armed_at=now_iso())
-        deadline = time.time() + e.duration_seconds
+        rs.update(timer_pid=arm_timer(cfg, rs.dir.name, timer_seconds(cfg, e)), timer_armed_at=now_iso())
+        # In-process deadline: rolls back on time even while a slow sample is in flight
+        # (the run lock makes it safe against an inject still in progress).
+        deadline_timer = threading.Timer(e.duration_seconds, _deadline_rollback, (cfg, rs, done))
+        deadline_timer.daemon = True
+        deadline_timer.start()
         log(rs, f"INJECT {e.type} ({e.id}) — auto-rollback in {e.duration_seconds}s")
         inject(cfg, e, rs)
         rs.update(status="injected", injected_at=now_iso())
         pf.reset()  # targets may be restarting; reconnect lazily
-        while time.time() < deadline and not rs.read().get("rolled_back_at"):
+        while not done.is_set() and not rs.read().get("rolled_back_at"):
             for ns, base in abort_base.items():
                 new_bad = not_ready_pods(cfg, ns) - base
                 if new_bad:
@@ -497,11 +521,10 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
                     break
             line, _ok = sample_line(cfg, pf, "chaos")
             log(rs, line)
-            time.sleep(cfg.interval)
-        if rollback(cfg, rs, "duration"):
-            log(rs, "ROLLBACK (duration reached)")
-        else:
-            log(rs, f"ROLLBACK already done ({rs.read().get('rollback_reason')})")
+            done.wait(cfg.interval)
+        rollback(cfg, rs, "duration")  # no-op unless the deadline thread failed
+        reason = rs.read().get("rollback_reason")
+        log(rs, "ROLLBACK (duration reached)" if reason == "duration" else f"ROLLBACK already done ({reason})")
         pf.reset()
         end = time.time() + DEFAULT_POST_OBSERVE_S
         while time.time() < end:
@@ -511,6 +534,8 @@ def observe(cfg: Config, e: Experiment, rs: RunState, baseline_samples: int = 2)
         rs.update(status="done", finished_at=now_iso())
         log(rs, f"DONE run={rs.dir.name}")
     finally:
+        if deadline_timer:
+            deadline_timer.cancel()
         pf.close()
         st = rs.read()
         # undo is recorded before the cluster changes, so this also covers an inject() that

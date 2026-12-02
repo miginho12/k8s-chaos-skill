@@ -28,6 +28,9 @@ crash-looped the whole API, the fix was verified by re-running the same experime
    Inject and rollback take the same file lock: a rollback that comes first makes
    inject refuse, one that comes during inject waits and then undoes it. A crashed
    Claude session cannot leave a fault behind.
+   A live observer rolls back exactly at `duration_seconds` from its own thread (even
+   mid-sample), so `rollback_reason = duration`; the detached timer fires 5 s later as
+   the backstop (capped at `max_duration_seconds`), so `timer` means the observer died.
 3. **Human approval before any fault.** `run` prints the blast radius and asks.
    `--yes` exists only for CI-like automation the user opts into.
 4. **Facts vs. guesses.** The diagnosis report separates observed evidence from
