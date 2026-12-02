@@ -22,7 +22,8 @@ Run one simple command per call (no loops or `;`/`&&` chains) so the user's allo
    (`chaos.py rollback <run-id>`) before anything else.
 3. `chaos.py show <experiment-id>` and present to the user, in plain words:
    - cluster context and namespace
-   - exactly which pods / workload will be affected
+   - exactly which pods / workload will be affected (for `network-partition`, also the two
+     short-lived probe pods it creates to verify the policy is enforced)
    - duration and that rollback is automatic (a detached timer — it fires even if this
      session dies), plus the hypothesis
 4. **Ask for explicit approval.** Do not continue on silence or on an earlier approval for a
@@ -37,6 +38,10 @@ Run one simple command per call (no loops or `;`/`&&` chains) so the user's allo
    - timeline (inject, first BAD sample, recovery, rollback)
    - hypothesis **held / did not hold / partially**, with the sample lines that show it
    - surprises (restarts, unexpected BAD checks, abort)
+   - `network-partition`: `state.json` → `probe.verdict`. `enforced` = the cut was real.
+     `inconclusive` = say plainly the result is unverified and why (`before_detail`).
+     If the run failed with `not-enforced`, the CNI ignores NetworkPolicy: nothing was
+     tested — suggest a CNI that enforces it instead of drawing conclusions.
 8. Offer next steps: `/k8s-chaos:chaos-diagnose <run-id>` to have the read-only agent explain
    why, then `/k8s-chaos:chaos-report <run-id>`.
 
@@ -44,4 +49,4 @@ Run one simple command per call (no loops or `;`/`&&` chains) so the user's allo
 - `chaos.py status` lists every run and its state.
 - `chaos.py rollback <run-id>` is idempotent and safe to repeat.
 - Resources created by the engine carry the label `k8s-chaos/run-id`:
-  `kubectl -n <ns> get networkpolicy -l k8s-chaos/run-id`.
+  `kubectl -n <ns> get networkpolicy,pods -l k8s-chaos/run-id`.

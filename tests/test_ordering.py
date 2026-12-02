@@ -43,6 +43,8 @@ class OrderingTests(unittest.TestCase):
             mock.patch.object(chaos, "kubectl", side_effect=lambda _c, *a, **_k: self.events.append("kubectl " + " ".join(a)) or ""),
             mock.patch.object(chaos, "apply_stdin", side_effect=lambda _c, o: self.events.append("apply " + o["kind"])),
             mock.patch.object(chaos, "arm_timer", side_effect=lambda _c, _r, secs: self.events.append(f"arm_timer {secs}") or 4242),
+            # enforcement probe (tested in test_probe.py): connects before the cut, not after
+            mock.patch.object(chaos, "probe_connect", side_effect=lambda _c, _r, _e, tag: (tag == "before", tag)),
         ]
         for p in patches:
             p.start()
