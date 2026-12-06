@@ -1,0 +1,7 @@
+# kind cluster WITHOUT kindnet, for tests/e2e/unenforced.sh: Flannel is installed instead
+# (see .github/workflows/e2e.yml), and Flannel does not implement NetworkPolicy.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: 10.244.0.0/16  # Flannel's default "Network"

@@ -47,3 +47,49 @@ jobs:
           path: ${{ runner.temp }}/chaos-e2e/.chaos/
           include-hidden-files: true
           if-no-files-found: warn
+
+  # The other half of the enforcement probe: on a CNI that IGNORES NetworkPolicy (Flannel),
+  # network-partition must fail as `not-enforced` instead of looking like "the app survived".
+  e2e-unenforced:
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CNI_PLUGINS: v1.10.0
+      CNI_PLUGINS_SHA256: ce8603d6a1bd448efba5bd6dc44f38dce349f821aa57e1bb354b52628ebf1853
+      FLANNEL: v0.28.11
+      FLANNEL_SHA256: bc9e5462c8d09ee79d5bf29cefd9e31a6da109fbdebc358cca957d4ea0328133
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: sudo modprobe br_netfilter # Flannel's bridge needs it on the host kernel
+      - uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: chaos-flannel
+          config: tests/e2e/kind-flannel.yaml
+          wait: 0s # nodes stay NotReady until a CNI is installed below
+      - name: install Flannel
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o cni.tgz "https://github.com/containernetworking/plugins/releases/download/$CNI_PLUGINS/cni-plugins-linux-amd64-$CNI_PLUGINS.tgz"
+          curl -fsSL -o kube-flannel.yml "https://github.com/flannel-io/flannel/releases/download/$FLANNEL/kube-flannel.yml"
+          printf '%s  cni.tgz\n%s  kube-flannel.yml\n' "$CNI_PLUGINS_SHA256" "$FLANNEL_SHA256" | sha256sum -c
+          # kind's node image ships only host-local/loopback/ptp/portmap; Flannel delegates to `bridge`
+          for n in $(kind get nodes --name chaos-flannel); do docker exec -i "$n" tar -xzf - -C /opt/cni/bin ./bridge < cni.tgz; done
+          kubectl apply -f kube-flannel.yml
+          kubectl -n kube-flannel rollout status ds/kube-flannel-ds --timeout=180s
+          kubectl wait node --all --for=condition=Ready --timeout=180s
+          kubectl -n kube-system rollout status deploy/coredns --timeout=180s
+          kubectl get pods -A -o wide
+      - name: e2e (network-partition must fail as not-enforced)
+        run: CHAOS_E2E_WORK="$RUNNER_TEMP/chaos-e2e" bash tests/e2e/unenforced.sh
+      - name: upload run logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-runs-flannel
+          path: ${{ runner.temp }}/chaos-e2e/.chaos/
+          include-hidden-files: true
+          if-no-files-found: warn
