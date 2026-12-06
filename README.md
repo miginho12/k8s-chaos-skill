@@ -24,12 +24,12 @@ not a replacement for Chaos Mesh or Litmus. What has actually been verified:
 | `pod-delete`, `network-partition`, `scale-zero`: inject → observe → rollback on time | e2e | kind 0.33 (k8s 1.37, kindnet), x86_64 **and** arm64, every PR |
 | Rollback by the detached timer after `kill -9` of the observer | e2e | same |
 | `network-partition` enforcement probe — `enforced` path | e2e | kindnet |
-| `network-partition` enforcement probe — `not-enforced` path | unit tests only | — |
+| `network-partition` enforcement probe — `not-enforced` path (rolled back at once, run fails) | e2e | kind + Flannel (ignores NetworkPolicy), x86_64, every PR |
 | Real application | manual | single-node k3s homelab (arm64): `pod-delete` through the skills; the Redis case study used the prototype this engine came from |
 | `chaos-diagnose` agent | manual, 4 runs (2 on the prototype with written evaluations, normal + blind on the plugin) | homelab only — needs Claude auth, so not in CI; findings were mostly right with some wrong guesses (see the case study) |
 
 **Not verified yet:** multi-node and managed clusters (EKS/GKE/AKS), other CNIs (Calico,
-Cilium), `not-enforced` on a real CNI that ignores NetworkPolicy, `scale-zero` under GitOps
+Cilium), `scale-zero` under GitOps
 self-heal (it gets reverted). Reports from other setups are welcome.
 
 ## Why
